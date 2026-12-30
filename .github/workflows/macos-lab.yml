@@ -66,6 +66,20 @@ jobs:
           path: device
           submodules: recursive
 
+      - name: dual-boot root partition name
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/drivers/ShengUfs/RootLayout.h')
+          text = p.read_text()
+          old = 'static const char wanted[] = "userdata";'
+          new = 'static const char wanted[] = "unixnu";'
+          if old not in text:
+              raise SystemExit('ShengUfs RootLayout.h: wanted[] literal not found')
+          p.write_text(text.replace(old, new, 1))
+          print('ShengUfs root lookup: %s -> %s' % (old, new))
+          PY
+
       - name: Resolve refs and build target
         id: refs
         env:
