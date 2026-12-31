@@ -41,6 +41,12 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       # Public-oss lab build: the local seed administrator is unixnu / password.
       UNIXNU_LAB_PASSWORD: password
+      # Platform seed baked into ADT/trust cache; same repo secret the official macos-lab.yml uses.
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      # sha256 of the Data seed that matches the installation currently flashed on the tablet
+      # (D:\sheng_ci\unpacked\data.dbr, from the 12-29 build). A cache miss creates a NEW seed,
+      # which would not unlock the existing Data volume, so fail fast instead of building.
+      EXPECTED_DATA_SEED_SHA256: 7546933c85178323477d13868c010428bc7fbb7f561cc3b5eaa83203d4a99f7d
       HmDeviceRef: 367aba21016358c0ad2ce2d08fef32a514ab0136
       HmCoreRef: 716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
       HmUefiRef: ec496e3ff2d4edf7df3fb06800397f44d776820c
@@ -125,8 +131,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: hm-sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: hm-sheng-macos27-build-v1-${{ runner.os }}-
+          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-build-v1-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference
@@ -184,7 +190,7 @@ jobs:
           import hashlib, os, subprocess
           from pathlib import Path
           version = subprocess.check_output(['xcodebuild', '-version']) + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
-          key = 'hm-sheng-macos27-kernel-v1-' + hashlib.sha256(version).hexdigest()[:16]
+          key = 'sheng-macos27-kernel-v1-' + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
           PYTHON
@@ -212,6 +218,21 @@ jobs:
             python3 ../device/scripts/prepare-macos-install.py
           else
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+          fi
+
+      - name: Verify preserved Data seed
+        run: |
+          seed="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          if [ ! -f "$seed" ]; then
+            echo "::error::Data seed missing at $seed (cache miss). Existing Data would not mount." >&2
+            exit 1
+          fi
+          actual="$(shasum -a 256 "$seed" | awk '{print $1}')"
+          echo "data.dbr sha256: $actual"
+          echo "expected       : $EXPECTED_DATA_SEED_SHA256"
+          if [ "$actual" != "$EXPECTED_DATA_SEED_SHA256" ]; then
+            echo "::error::Data seed mismatch (cache restored a different data.dbr). Aborting before the long build; existing Data volume would not unlock." >&2
+            exit 1
           fi
 
       - name: Build images
@@ -285,7 +306,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: hm-sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference
