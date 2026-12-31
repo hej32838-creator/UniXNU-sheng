@@ -23,6 +23,14 @@ on:
         type: choice
         options: ["RELEASE", "DEBUG"]
         default: "RELEASE"
+      data_seed_url:
+        description: Optional HTTPS URL of the existing data.dbr (sha256 7546933c...) that matches the Data currently flashed on the tablet; leave empty to use the Actions cache or build a new seed
+        type: string
+        default: ""
+      allow_new_seed:
+        description: Allow building with a NEW Data seed when none is cached (the tablet must then Initialize Data, erasing existing macOS data)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -207,6 +215,22 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
 
+      - name: Fetch preserved Data seed (optional)
+        if: ${{ inputs.data_seed_url != '' }}
+        env:
+          DATA_SEED_URL: ${{ inputs.data_seed_url }}
+        run: |
+          seed="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          mkdir -p "$(dirname "$seed")"
+          case "$DATA_SEED_URL" in https://*) ;; *) echo "::error::data_seed_url must start with https://" >&2; exit 1 ;; esac
+          curl -fsSL --retry 3 --retry-delay 5 "$DATA_SEED_URL" -o "$seed"
+          actual="$(shasum -a 256 "$seed" | awk '{print $1}')"
+          echo "downloaded data.dbr sha256: $actual"
+          if [ "$actual" != "$EXPECTED_DATA_SEED_SHA256" ]; then
+            echo "::error::downloaded data.dbr does not match the seed of the installed Data" >&2
+            exit 1
+          fi
+
       - name: Prepare installation
         working-directory: UniXNU
         env:
@@ -224,15 +248,19 @@ jobs:
         run: |
           seed="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
           if [ ! -f "$seed" ]; then
-            echo "::error::Data seed missing at $seed (cache miss). Existing Data would not mount." >&2
+            echo "::error::Data seed missing at $seed (prepare did not create it)." >&2
             exit 1
           fi
           actual="$(shasum -a 256 "$seed" | awk '{print $1}')"
           echo "data.dbr sha256: $actual"
           echo "expected       : $EXPECTED_DATA_SEED_SHA256"
           if [ "$actual" != "$EXPECTED_DATA_SEED_SHA256" ]; then
-            echo "::error::Data seed mismatch (cache restored a different data.dbr). Aborting before the long build; existing Data volume would not unlock." >&2
-            exit 1
+            if [ '${{ inputs.allow_new_seed }}' = "true" ]; then
+              echo "::warning::Building with a NEW Data seed ($actual). After flashing, the tablet must Initialize Data: existing macOS user data will be erased."
+            else
+              echo "::error::Data seed mismatch: cache miss and no preserved seed supplied. Pass data_seed_url (existing data.dbr) or set allow_new_seed=true to build with a new seed (tablet Data must then be initialized/erased)." >&2
+              exit 1
+            fi
           fi
 
       - name: Build images
